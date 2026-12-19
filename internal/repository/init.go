@@ -17,6 +17,10 @@ import (
 
 	"github.com/Shikumi-labs/sl-hikae/internal/config"
 	"github.com/Shikumi-labs/sl-hikae/internal/kopia"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 var (
@@ -47,6 +51,11 @@ func Initialize(ctx context.Context, cfg config.Config, stateDir string, input i
 	if confirmed {
 		return ErrAlreadyInitialized
 	}
+	if cfg.Repository.ObjectLock != nil {
+		if err := requireObjectLock(ctx, cfg.Repository.S3); err != nil {
+			return err
+		}
+	}
 
 	if fileExists(runner.ConfigFile) {
 		if _, err := runner.Run(ctx, "repository", "status"); err != nil {
@@ -66,6 +75,11 @@ func Initialize(ctx context.Context, cfg config.Config, stateDir string, input i
 	}
 
 	policyErr := setRetention(ctx, runner, cfg.Retention)
+	if cfg.Repository.ObjectLock != nil {
+		if _, err := runner.Run(ctx, "maintenance", "set", "--extend-object-locks=true"); err != nil {
+			return fmt.Errorf("cannot enable Kopia Object Lock extension: %w", err)
+		}
+	}
 	if !fileExists(filepath.Join(stateDir, shownFilename)) {
 		if _, err := fmt.Fprintf(output, "Recovery kit\nRepository: %s\nPassword: %s\n\nStore this outside the Hikae host.\n", repositoryLocation(cfg.Repository), password); err != nil {
 			return fmt.Errorf("cannot display recovery kit: %w", err)
@@ -91,6 +105,24 @@ func Initialize(ctx context.Context, cfg config.Config, stateDir string, input i
 	}
 	if err := writePrivateMarker(filepath.Join(stateDir, confirmedFilename)); err != nil {
 		return fmt.Errorf("cannot save recovery confirmation: %w", err)
+	}
+	return nil
+}
+
+func requireObjectLock(ctx context.Context, cfg config.S3Config) error {
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(cfg.Region))
+	if err != nil {
+		return errors.New("cannot check Object Lock; verify S3 credentials and region")
+	}
+	client := s3.NewFromConfig(awsCfg, func(options *s3.Options) {
+		if cfg.Endpoint != "" {
+			options.BaseEndpoint = aws.String(cfg.Endpoint)
+			options.UsePathStyle = true
+		}
+	})
+	result, err := client.GetObjectLockConfiguration(ctx, &s3.GetObjectLockConfigurationInput{Bucket: aws.String(cfg.Bucket)})
+	if err != nil || result.ObjectLockConfiguration == nil || result.ObjectLockConfiguration.ObjectLockEnabled != types.ObjectLockEnabledEnabled {
+		return errors.New("repository.s3.bucket must have Object Lock enabled when the bucket is created")
 	}
 	return nil
 }

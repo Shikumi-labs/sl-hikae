@@ -21,6 +21,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/yashikota/minis3"
 )
 
@@ -31,13 +32,14 @@ func TestInitCreatesEncryptedIncrementalS3Repository(t *testing.T) {
 	ctx := context.Background()
 	server, client := startTestS3(t)
 	const bucket = "hikae-init-test"
-	createTestBucket(t, ctx, client, bucket, false)
+	createTestBucket(t, ctx, client, bucket, true)
 	t.Setenv("AWS_ACCESS_KEY_ID", "test")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
 	t.Setenv("AWS_REGION", "us-east-1")
 
 	stateDir := filepath.Join(t.TempDir(), "state")
 	cfg := testConfig(bucket, server.URL)
+	cfg.Repository.ObjectLock = &config.ObjectLock{Mode: "compliance", Period: "30d"}
 	var recovery bytes.Buffer
 	if err := Initialize(ctx, cfg, stateDir, strings.NewReader("SAVED\n"), &recovery); err != nil {
 		t.Fatalf("initialization failed: %v; output: %s", err, recovery.String())
@@ -86,6 +88,33 @@ func TestInitCreatesEncryptedIncrementalS3Repository(t *testing.T) {
 	}
 	if _, err := runner.Run(ctx, "snapshot", "create", "--json", source); err != nil {
 		t.Fatal("first snapshot failed")
+	}
+	maintenance, err := runner.Run(ctx, "maintenance", "info", "--json")
+	if err != nil || !strings.Contains(maintenance, `"extendObjectLocks":true`) {
+		t.Fatalf("Kopia maintenance did not enable Object Lock extension: %v; output %s", err, maintenance)
+	}
+	versions, err := client.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: aws.String(bucket), Prefix: aws.String("hikae/")})
+	if err != nil || len(versions.Versions) == 0 {
+		t.Fatalf("locked bucket has no versioned repository objects: %v", err)
+	}
+	var lockedVersion *types.ObjectVersion
+	for i := range versions.Versions {
+		version := &versions.Versions[i]
+		retention, retentionErr := client.GetObjectRetention(ctx, &s3.GetObjectRetentionInput{
+			Bucket: aws.String(bucket), Key: version.Key, VersionId: version.VersionId,
+		})
+		if retentionErr == nil && retention.Retention != nil && retention.Retention.Mode == types.ObjectLockRetentionModeCompliance {
+			lockedVersion = version
+			break
+		}
+	}
+	if lockedVersion == nil {
+		t.Fatal("no Kopia repository object received compliance retention")
+	}
+	if _, err := client.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: aws.String(bucket), Key: lockedVersion.Key, VersionId: lockedVersion.VersionId,
+	}); err == nil {
+		t.Fatal("S3 allowed deletion of a locked object version")
 	}
 	firstBytes, err := bucketBytes(ctx, client, bucket, "hikae/")
 	if err != nil {
@@ -141,6 +170,22 @@ func TestInitRequiresRecoveryConfirmationAndDoesNotReplaceRemoteRepository(t *te
 	}
 	if !bytes.Equal(before, after) {
 		t.Fatal("failed second init changed the existing repository")
+	}
+}
+
+func TestInitRejectsBucketWithoutObjectLock(t *testing.T) {
+	ctx := context.Background()
+	server, client := startTestS3(t)
+	const bucket = "hikae-unlocked-test"
+	createTestBucket(t, ctx, client, bucket, false)
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_REGION", "us-east-1")
+	cfg := testConfig(bucket, server.URL)
+	cfg.Repository.ObjectLock = &config.ObjectLock{Mode: "governance", Period: "30d"}
+	err := Initialize(ctx, cfg, filepath.Join(t.TempDir(), "state"), strings.NewReader("SAVED\n"), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "Object Lock enabled when the bucket is created") {
+		t.Fatalf("init did not explain the bucket creation requirement: %v", err)
 	}
 }
 
