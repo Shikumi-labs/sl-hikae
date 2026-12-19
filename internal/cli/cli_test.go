@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -33,5 +35,54 @@ func TestUnknownCommand(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), `unknown command "nope"`) {
 		t.Fatalf("unexpected error: %q", stderr.String())
+	}
+}
+
+func TestCheckValidatesWithoutChangingConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hikae.yaml")
+	input := "repository:\n  s3:\n    bucket: app-backups\nsources:\n  - name: uploads\n    type: directory\n    path: /srv/app/uploads\n"
+	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"check", "--config", path}, &stdout, &stderr, "test"); code != 0 {
+		t.Fatalf("check exit code = %d, stderr=%q", code, stderr.String())
+	}
+	if stdout.String() != "configuration valid: 1 source(s)\n" {
+		t.Fatalf("check output = %q", stdout.String())
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "hikae.yaml" {
+		t.Fatalf("check changed the config directory: %#v", entries)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != input {
+		t.Fatal("check changed the configuration file")
+	}
+}
+
+func TestCheckUnknownKeyNamesLineAndDoesNotPrintValue(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hikae.yaml")
+	input := "repository:\n  s3:\n    bucket: app-backups\n  retenton: never-print-this\nsources:\n  - name: uploads\n    type: directory\n    path: /srv/app/uploads\n"
+	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"check", "-c", path}, &stdout, &stderr, "test"); code == 0 {
+		t.Fatal("invalid configuration returned success")
+	}
+	if !strings.Contains(stderr.String(), `line 4: unknown key "retenton"`) {
+		t.Fatalf("check error does not identify typo and line: %q", stderr.String())
+	}
+	if strings.Contains(stderr.String(), "never-print-this") {
+		t.Fatalf("check output exposed a configuration value: %q", stderr.String())
 	}
 }
