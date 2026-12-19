@@ -3,7 +3,7 @@
 - [x] 1.2 Operator decides: build or assemble; engine; licence. Stop here if the decision is to assemble
 
 ## 2. Skeleton and configuration
-- [ ] 2.1 Go module, command line, CI running tests and lint
+- [x] 2.1 Go module, command line, CI running tests and lint
 - [ ] 2.2 Configuration loading, strict validation, secret references, `hikae check`, redaction, with tests
 
 ## 3. Repository
