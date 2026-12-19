@@ -17,6 +17,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - run: go generate ./internal/kopia
       - run: go test ./...
       - run: go vet ./...
 

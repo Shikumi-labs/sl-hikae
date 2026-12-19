@@ -7,7 +7,7 @@
 - [x] 2.2 Configuration loading, strict validation, secret references, `hikae check`, redaction, with tests
 
 ## 3. Repository
-- [ ] 3.1 Embed and checksum the pinned kopia; run it with an isolated config and no secrets in arguments
+- [x] 3.1 Embed and checksum the pinned kopia; run it with an isolated config and no secrets in arguments
 - [ ] 3.2 `init` with recovery kit, retention, incremental upload; tests against a local S3 server, including the ciphertext scan
 - [ ] 3.3 Object Lock and lock extension, with tests on a locked bucket
 
