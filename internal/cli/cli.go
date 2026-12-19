@@ -27,7 +27,7 @@ Commands:
   daemon    Run backups and restore tests on the configured schedule
   status    Show backup and restore health
   verify    Restore and verify the latest snapshots
-  restore   Restore a source into an empty directory
+  restore   Restore a source into an empty directory (--to DIR)
   version   Print the Hikae version
 `
 
@@ -57,8 +57,7 @@ func Run(args []string, stdout, stderr io.Writer, version string) int {
 	case "verify":
 		return verifyCommand(args[1:], stdout, stderr)
 	case "restore":
-		_, _ = fmt.Fprintf(stderr, "hikae %s: not implemented yet\n", args[0])
-		return 2
+		return restoreCommand(args[1:], stdout, stderr)
 	default:
 		_, _ = fmt.Fprintf(stderr, "hikae: unknown command %q\n\n%s", args[0], usage)
 		return 2

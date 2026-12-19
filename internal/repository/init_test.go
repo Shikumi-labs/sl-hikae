@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -26,6 +27,34 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/yashikota/minis3"
 )
+
+func TestConnectArgsOmitsCreateOnlyObjectLockFlags(t *testing.T) {
+	args, err := connectArgs(config.Repository{S3: config.S3Config{Bucket: "backups", Region: "us-east-1"}, ObjectLock: &config.ObjectLock{Mode: "compliance", Period: "30d"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	if strings.Contains(joined, "--retention-mode") || strings.Contains(joined, "--retention-period") {
+		t.Fatalf("fresh connection passed create-only Object Lock flags: %q", joined)
+	}
+}
+
+func TestRecoveryPasswordFlagTakesPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	configured := filepath.Join(dir, "configured-password")
+	recovery := filepath.Join(dir, "recovery-password")
+	if err := os.WriteFile(configured, []byte("configured\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recovery, []byte("recovery-kit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{Repository: config.Repository{PasswordFile: configured}}
+	got, err := RecoveryPassword(cfg, filepath.Join(dir, "state"), recovery)
+	if err != nil || got != "recovery-kit" {
+		t.Fatalf("recovery password flag did not take precedence: %q, %v", got, err)
+	}
+}
 
 const filenameMarker = "hikae-private-name-marker.txt"
 const contentMarker = "hikae-private-content-marker"
@@ -204,6 +233,32 @@ func TestCreateArgsKeepsCredentialsOutOfArguments(t *testing.T) {
 	}
 }
 
+func TestConnectArgsUsesOnlyRepositoryCoordinates(t *testing.T) {
+	args, err := connectArgs(config.Repository{S3: config.S3Config{Bucket: "private-backups", Region: "us-east-1", Prefix: "hikae/", Endpoint: "https://s3.example.test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--bucket=private-backups") || !strings.Contains(joined, "--prefix=hikae/") || strings.Contains(joined, "password") || strings.Contains(joined, "access-key") || strings.Contains(joined, "secret-access-key") {
+		t.Fatalf("connect arguments are incomplete or contain credentials: %q", joined)
+	}
+}
+
+func TestRecoveryPasswordReadsKitFileWithoutCreatingReplacement(t *testing.T) {
+	stateDir := t.TempDir()
+	kit := filepath.Join(t.TempDir(), "recovery-password")
+	if err := os.WriteFile(kit, []byte("recovery-only-password\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := RecoveryPassword(config.Config{}, stateDir, kit)
+	if err != nil || got != "recovery-only-password" {
+		t.Fatalf("recovery password result: %q %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, passwordFilename)); !os.IsNotExist(err) {
+		t.Fatal("recovery unexpectedly created a replacement password")
+	}
+}
+
 func testConfig(bucket, endpoint string) config.Config {
 	return config.Config{
 		Repository: config.Repository{
@@ -344,13 +399,14 @@ func TestFreshMachineConnectsWithoutPersistingCredentialsAndMissingPackFailsRest
 	ctx := context.Background()
 	server, client := startTestS3(t)
 	const bucket = "hikae-fresh-host-test"
-	createTestBucket(t, ctx, client, bucket, false)
+	createTestBucket(t, ctx, client, bucket, true)
 	t.Setenv("AWS_ACCESS_KEY_ID", "test")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
 	t.Setenv("AWS_REGION", "us-east-1")
 	t.Setenv("HIKAE_REPOSITORY_PASSWORD", "test-repository-password")
 	cfg := testConfig(bucket, server.URL)
 	cfg.Repository.PasswordEnv = "HIKAE_REPOSITORY_PASSWORD"
+	cfg.Repository.ObjectLock = &config.ObjectLock{Mode: "governance", Period: "30d"}
 	oldState := filepath.Join(t.TempDir(), "old-state")
 	if err := Initialize(ctx, cfg, oldState, strings.NewReader("SAVED\n"), io.Discard); err != nil {
 		t.Fatal(err)
@@ -388,11 +444,8 @@ func TestFreshMachineConnectsWithoutPersistingCredentialsAndMissingPackFailsRest
 	if packKey == "" {
 		t.Fatalf("Kopia data pack object not found among %d objects", len(objects.Contents))
 	}
-	if _, err := client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(packKey)}); err != nil {
-		t.Fatal(err)
-	}
 	freshState := filepath.Join(t.TempDir(), "fresh-state")
-	freshRunner, err := OpenRunner(ctx, cfg, freshState)
+	freshRunner, err := Connect(ctx, cfg, freshState, "test-repository-password")
 	if err != nil {
 		t.Fatalf("fresh machine connection failed: %v", err)
 	}
@@ -403,10 +456,43 @@ func TestFreshMachineConnectsWithoutPersistingCredentialsAndMissingPackFailsRest
 	if strings.Contains(string(configData), "accessKeyID") || strings.Contains(string(configData), "secretAccessKey") || strings.Contains(string(configData), "sessionToken") {
 		t.Fatal("fresh-machine repository config persisted storage credentials")
 	}
-	if _, err := freshRunner.Run(ctx, "snapshot", "list", "--json"); err != nil {
-		t.Fatalf("plain Kopia could not list repository snapshots: %v", err)
+	plainKopia := func(args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, freshRunner.Binary, args...)
+		cmd.Env = append(os.Environ(),
+			"KOPIA_CONFIG_PATH="+freshRunner.ConfigFile,
+			"KOPIA_CACHE_DIRECTORY="+filepath.Join(freshState, "plain-cache"),
+			"KOPIA_LOG_DIR="+filepath.Join(freshState, "plain-logs"),
+			"KOPIA_PASSWORD=test-repository-password",
+			"KOPIA_CHECK_FOR_UPDATES=false",
+			"KOPIA_PERSIST_CREDENTIALS_ON_CONNECT=false",
+		)
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("plain pinned Kopia %v failed: %v (%s)", args, err, strings.TrimSpace(string(output)))
+		}
+		return output
 	}
-	_, err = verification.RestoreLatest(ctx, freshRunner, config.Source{Name: "source", Type: "directory", Path: sourceDir}, t.TempDir())
+	var listed []struct {
+		ID          string `json:"id"`
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(plainKopia("snapshot", "list", "--json"), &listed); err != nil || len(listed) == 0 || listed[0].Description != "source" {
+		t.Fatalf("plain pinned Kopia could not list the new-machine repository: %v; %+v", err, listed)
+	}
+	plainTarget := filepath.Join(t.TempDir(), "plain-restore")
+	plainKopia("snapshot", "restore", listed[0].ID, plainTarget)
+	if restored, err := os.ReadFile(filepath.Join(plainTarget, "payload")); err != nil || !bytes.Equal(restored, data) {
+		t.Fatalf("plain pinned Kopia did not restore the snapshot: %v", err)
+	}
+	if _, err := client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(packKey)}); err != nil {
+		t.Fatal(err)
+	}
+	missingRunner, err := OpenRunner(ctx, cfg, filepath.Join(t.TempDir(), "missing-pack-state"))
+	if err != nil {
+		t.Fatalf("fresh machine connection after deleting a pack failed: %v", err)
+	}
+	_, err = verification.RestoreLatest(ctx, missingRunner, config.Source{Name: "source", Type: "directory", Path: sourceDir}, t.TempDir())
 	if err == nil {
 		t.Fatal("restore passed after a Kopia data pack was removed")
 	}

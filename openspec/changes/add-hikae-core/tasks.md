@@ -24,6 +24,6 @@
 - [x] 5.4 `run`, `daemon`, locking, webhook and ping
 
 ## 6. Restore and release
-- [ ] 6.1 `restore`, new-machine recovery, restore with plain kopia
+- [x] 6.1 `restore`, new-machine recovery, restore with plain kopia
 - [ ] 6.2 Release binaries, sidecar image, compose example
 - [ ] 6.3 Update the README to match the built behaviour

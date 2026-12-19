@@ -159,11 +159,10 @@ func OpenRunner(ctx context.Context, cfg config.Config, stateDir string) (*kopia
 		}
 		return runner, nil
 	}
-	args, err := createArgs(cfg.Repository)
+	args, err := connectArgs(cfg.Repository)
 	if err != nil {
 		return nil, err
 	}
-	args[1] = "connect"
 	if _, err := runner.Run(ctx, args...); err != nil {
 		return nil, err
 	}
@@ -171,6 +170,80 @@ func OpenRunner(ctx context.Context, cfg config.Config, stateDir string) (*kopia
 		return nil, err
 	}
 	return runner, nil
+}
+
+// RecoveryPassword resolves an existing repository key without creating or replacing it.
+func RecoveryPassword(cfg config.Config, stateDir, passwordFile string) (string, error) {
+	if passwordFile != "" {
+		return readPasswordFile(passwordFile)
+	}
+	if cfg.Repository.PasswordFile != "" || cfg.Repository.PasswordEnv != "" {
+		return getPassword(cfg.Repository, stateDir)
+	}
+	path := filepath.Join(stateDir, passwordFilename)
+	password, err := readPasswordFile(path)
+	if err == nil {
+		return password, nil
+	}
+	return "", errors.New("repository password is unavailable; provide the recovery kit with --password-file or a configured secret reference")
+}
+
+func readPasswordFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", errors.New("cannot read repository password file")
+	}
+	password := strings.TrimRight(string(data), "\r\n")
+	if password == "" {
+		return "", errors.New("repository password file is empty")
+	}
+	return password, nil
+}
+
+// Connect opens the standard Kopia repository on this machine without storing S3 credentials.
+func Connect(ctx context.Context, cfg config.Config, stateDir, password string) (*kopia.Runner, error) {
+	runner, err := kopia.NewRunner(filepath.Join(stateDir, "kopia"), password)
+	if err != nil {
+		return nil, err
+	}
+	if fileExists(runner.ConfigFile) {
+		if _, err := runner.Run(ctx, "repository", "status"); err != nil {
+			return nil, fmt.Errorf("existing Kopia state is not usable: %w", err)
+		}
+		return runner, nil
+	}
+	args, err := connectArgs(cfg.Repository)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := runner.Run(ctx, args...); err != nil {
+		return nil, err
+	}
+	if err := stripStorageCredentials(runner.ConfigFile); err != nil {
+		return nil, err
+	}
+	return runner, nil
+}
+
+func connectArgs(repo config.Repository) ([]string, error) {
+	args := []string{"repository", "connect", "s3", "--bucket=" + repo.S3.Bucket}
+	if repo.S3.Region != "" {
+		args = append(args, "--region="+repo.S3.Region)
+	}
+	if repo.S3.Prefix != "" {
+		args = append(args, "--prefix="+repo.S3.Prefix)
+	}
+	if repo.S3.Endpoint != "" {
+		endpoint, err := url.Parse(repo.S3.Endpoint)
+		if err != nil || endpoint.Host == "" || endpoint.User != nil || endpoint.Path != "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
+			return nil, errors.New("repository.s3.endpoint must be an http(s) URL without credentials or a path")
+		}
+		args = append(args, "--endpoint="+endpoint.Host)
+		if endpoint.Scheme == "http" {
+			args = append(args, "--disable-tls")
+		}
+	}
+	return args, nil
 }
 
 func getPassword(repo config.Repository, stateDir string) (string, error) {
