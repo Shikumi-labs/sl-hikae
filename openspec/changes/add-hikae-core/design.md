@@ -43,6 +43,10 @@ interface) are examples of self-hosted applications Hikae may serve, not integra
 ## Decisions
 These are proposed, not yet approved by the operator, except where marked decided.
 
+- **Build or assemble:** Build Hikae as a thin layer for self-hosted applications. Decided by the operator (2026-12-19).
+- **Backup engine:** Kopia. Decided by the operator (2026-12-19), including its S3 Object Lock support.
+- **Licence:** Leave Hikae unlicensed for now. Decided by the operator (2026-12-19); no licence file is added.
+
 - **Language: Go.** Decided by the operator (2026-12-19). It gives one binary for Linux and macOS with kopia embedded.
 - **Engine: kopia, run as a subprocess.** It has native S3 Object Lock with
   [lock extension](https://kopia.io/docs/advanced/ransomware-protection/), which the brief needs. restic is as mature,
@@ -76,6 +80,4 @@ built and proven.
 - `pg_dump` must be at least as new as the server. The image pins supported major versions.
 
 ## Open questions
-- Build or assemble the existing tools? Task 1.2 operator decision pending; trial result recorded above.
-- Engine: Kopia is proposed, not yet approved by the operator.
-- Licence of this project: not yet selected.
+- None.
