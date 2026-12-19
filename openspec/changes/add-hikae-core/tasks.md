@@ -1,5 +1,5 @@
 ## 1. Decide before building
-- [ ] 1.1 Trial resticprofile or kopia policies with backup-restore-tester on a copy of dev-team-mcp data (one day at most); record the result in `design.md`
+- [x] 1.1 Trial resticprofile or kopia policies with backup-restore-tester on a copy of dev-team-mcp data (one day at most); record the result in `design.md`
 - [ ] 1.2 Operator decides: build or assemble; engine; licence. Stop here if the decision is to assemble
 
 ## 2. Skeleton and configuration

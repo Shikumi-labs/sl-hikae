@@ -19,6 +19,27 @@ from one small file and one binary. The cheaper alternative is resticprofile or 
 backup-restore-tester plus a SQLite pre-backup script. It is worth one day of trial (task 1.1) before writing code,
 because it could make this change unnecessary.
 
+### Trial result (2026-12-19)
+
+I made a tracked-file copy of the local `dev-team-mcp` checkout with `git archive HEAD`: 751 files and 3.6 MB. Its
+live `data/tasks.sqlite` was not present on this machine, so this trial covers the application files only, not the
+service's current task data.
+
+I downloaded Kopia v0.23.1 for macOS arm64 into a temporary directory and verified the release asset's SHA-256
+(`19e6ed637221f4dfd46a46e978ec4c509c386b522d746db2cd6762b217478111`). I created a local filesystem repository,
+set a per-source 24-hour snapshot interval with daily/weekly/monthly retention of 7/4/12, and made a snapshot.
+The [backup-restore-tester](https://github.com/heetdalsania/backup-restore-tester) demo produced its expected pass for
+a valid archive and failures for a truncated archive and an empty SQLite database. Against the Kopia snapshot, its
+restore completed in 3.2 seconds and restored all 751 files (3.6 MB). Freshness, README presence, minimum file count,
+and 100 sampled SHA-256 manifest checks passed.
+
+This demonstrates that Kopia policies and backup-restore-tester can be assembled for file snapshots. The trial used
+a local repository and a warm cache; it did not test a remote empty-cache restore, a live SQLite or Postgres source,
+Object Lock, or a real schedule firing. The tools also keep separate configuration and status, so the trial does not
+cover the brief's single-file configuration or unified health report. The operator explained that Kioku (shared,
+self-hosted long-term memory for AI agents over MCP) and Shirube (a Git-native issue/spec tracker with an MCP
+interface) are examples of self-hosted applications Hikae may serve, not integrations required by this change.
+
 ## Decisions
 These are proposed, not yet approved by the operator, except where marked decided.
 
@@ -55,7 +76,6 @@ built and proven.
 - `pg_dump` must be at least as new as the server. The image pins supported major versions.
 
 ## Open questions
-- Build, or assemble the existing tools? Decided 2026-12-19: trial first (task 1.1), then decide (task 1.2).
-- What do Kioku and Shirube store? Their repositories are empty on this machine. A graph database such as FalkorDB
-  is out of scope here.
-- Licence of this project.
+- Build or assemble the existing tools? Task 1.2 operator decision pending; trial result recorded above.
+- Engine: Kopia is proposed, not yet approved by the operator.
+- Licence of this project: not yet selected.
