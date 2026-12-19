@@ -14,7 +14,7 @@
 ## 4. Sources
 - [x] 4.1 Files, directories, hooks, private staging and cleanup
 - [x] 4.2 SQLite online backup, tested under concurrent writes
-- [ ] 4.3 Postgres dump and globals
+- [x] 4.3 Postgres dump and globals
 - [ ] 4.4 Docker volumes and SQLite exclusion
 
 ## 5. Proof
