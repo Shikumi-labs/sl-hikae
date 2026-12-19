@@ -1,0 +1,14 @@
+schema: spec-driven
+
+context: |
+  Hikae is a thin layer over kopia: app-aware sources, restore verification and one simple configuration file.
+  Never write cryptography or a storage engine. Simplicity and proof of restore win over features.
+  A source is never reported healthy without a passed restore test.
+  Secrets are never written in the configuration file, logs, notifications or status output.
+  Write artifacts in English.
+
+rules:
+  proposal:
+    - State what is out of scope
+  tasks:
+    - Every behaviour task ends with a test that proves its scenario
