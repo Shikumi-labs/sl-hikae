@@ -20,8 +20,9 @@ backup-restore-tester plus a SQLite pre-backup script. It is worth one day of tr
 because it could make this change unnecessary.
 
 ## Decisions
-These are proposed, not yet approved by the operator.
+These are proposed, not yet approved by the operator, except where marked decided.
 
+- **Language: Go.** Decided by the operator (2026-12-19). It gives one binary for Linux and macOS with kopia embedded.
 - **Engine: kopia, run as a subprocess.** It has native S3 Object Lock with
   [lock extension](https://kopia.io/docs/advanced/ransomware-protection/), which the brief needs. restic is as mature,
   but relies on bucket default retention, which its own tooling does not manage. kopia's Go packages are not used:

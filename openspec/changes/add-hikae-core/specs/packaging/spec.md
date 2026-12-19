@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Single binary
-Releases SHALL provide one `hikae` binary for Linux and macOS on amd64 and arm64, with the pinned kopia embedded and
+Releases SHALL provide one `hikae` binary, written in Go, for Linux and macOS on amd64 and arm64, with the pinned kopia embedded and
 checked before use. Postgres sources additionally need the Postgres client tools.
 
 #### Scenario: Clean host
