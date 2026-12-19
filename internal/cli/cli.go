@@ -1,11 +1,15 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Shikumi-labs/sl-hikae/internal/config"
+	"github.com/Shikumi-labs/sl-hikae/internal/repository"
 )
 
 const usage = `Usage: hikae <command> [flags]
@@ -36,13 +40,65 @@ func Run(args []string, stdout, stderr io.Writer, version string) int {
 	switch args[0] {
 	case "check":
 		return check(args[1:], stdout, stderr)
-	case "init", "run", "daemon", "status", "verify", "restore":
+	case "init":
+		return initRepository(args[1:], os.Stdin, stdout, stderr)
+	case "run", "daemon", "status", "verify", "restore":
 		_, _ = fmt.Fprintf(stderr, "hikae %s: not implemented yet\n", args[0])
 		return 2
 	default:
 		_, _ = fmt.Fprintf(stderr, "hikae: unknown command %q\n\n%s", args[0], usage)
 		return 2
 	}
+}
+
+func initRepository(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	configPath := "hikae.yaml"
+	stateDir := ""
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--config" || args[i] == "-c":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				_, _ = fmt.Fprintln(stderr, "hikae init: --config requires a file path")
+				return 2
+			}
+			i++
+			configPath = args[i]
+		case strings.HasPrefix(args[i], "--config="):
+			configPath = strings.TrimPrefix(args[i], "--config=")
+			if configPath == "" {
+				_, _ = fmt.Fprintln(stderr, "hikae init: --config requires a file path")
+				return 2
+			}
+		case args[i] == "--state-dir":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				_, _ = fmt.Fprintln(stderr, "hikae init: --state-dir requires a directory")
+				return 2
+			}
+			i++
+			stateDir = args[i]
+		default:
+			_, _ = fmt.Fprintf(stderr, "hikae init: unknown flag %q\n", args[i])
+			return 2
+		}
+	}
+	if stateDir == "" {
+		configDir, err := os.UserConfigDir()
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "hikae init: cannot find a private state directory")
+			return 1
+		}
+		stateDir = filepath.Join(configDir, "hikae")
+	}
+	cfg, err := config.LoadFile(configPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "hikae init: %v\n", err)
+		return 1
+	}
+	if err := repository.Initialize(context.Background(), cfg, stateDir, stdin, stdout); err != nil {
+		_, _ = fmt.Fprintf(stderr, "hikae init: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 func check(args []string, stdout, stderr io.Writer) int {

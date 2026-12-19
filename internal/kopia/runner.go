@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/Shikumi-labs/sl-hikae/internal/redact"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 )
 
 type Runner struct {
@@ -136,21 +137,32 @@ func (r *Runner) Run(ctx context.Context, args ...string) (string, error) {
 		}
 	}
 	cmd := exec.CommandContext(ctx, r.Binary, args...)
-	cmd.Env = isolatedEnvironment(os.Environ(), map[string]string{
+	overrides := map[string]string{
 		"KOPIA_CONFIG_PATH":                    r.ConfigFile,
 		"KOPIA_CACHE_DIRECTORY":                r.CacheDir,
 		"KOPIA_LOG_DIR":                        r.LogDir,
 		"KOPIA_CHECK_FOR_UPDATES":              "false",
 		"KOPIA_PERSIST_CREDENTIALS_ON_CONNECT": "false",
-		"AWS_SDK_LOAD_CONFIG":                 "1",
 		"KOPIA_PASSWORD":                       r.Password,
-	})
+	}
+	// Kopia does not resolve shared AWS profiles, so hand it the credentials
+	// resolved by the AWS SDK default chain through its child environment.
+	if awsCfg, err := awsconfig.LoadDefaultConfig(ctx); err == nil {
+		if credentials, err := awsCfg.Credentials.Retrieve(ctx); err == nil {
+			overrides["AWS_ACCESS_KEY_ID"] = credentials.AccessKeyID
+			overrides["AWS_SECRET_ACCESS_KEY"] = credentials.SecretAccessKey
+			if credentials.SessionToken != "" {
+				overrides["AWS_SESSION_TOKEN"] = credentials.SessionToken
+			}
+		}
+	}
+	cmd.Env = isolatedEnvironment(os.Environ(), overrides)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	safeOutput := redact.Secrets(r.Password)(stdout.String())
 	if err != nil {
-		diagnostics := redact.Secrets(r.Password)(stderr.String()+"\n"+stdout.String())
+		diagnostics := redact.Secrets(r.Password)(stderr.String() + "\n" + stdout.String())
 		return safeOutput, fmt.Errorf("kopia command failed: %s", strings.TrimSpace(diagnostics))
 	}
 	return safeOutput, nil

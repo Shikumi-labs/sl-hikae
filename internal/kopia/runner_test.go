@@ -92,6 +92,27 @@ func TestRunnerRedactsKopiaOutput(t *testing.T) {
 	}
 }
 
+func TestRunnerResolvesSharedCredentialsFileForKopia(t *testing.T) {
+	root := t.TempDir()
+	credentialsFile := filepath.Join(root, "credentials")
+	if err := os.WriteFile(credentialsFile, []byte("[default]\naws_access_key_id = file-access-key\naws_secret_access_key = file-secret-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", credentialsFile)
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_ACCESS_KEY_ID", "")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+	script := filepath.Join(root, "kopia-fake")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s\\n' \"$AWS_ACCESS_KEY_ID\" \"$AWS_SECRET_ACCESS_KEY\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	output, err := (&Runner{Binary: script}).Run(context.Background(), "repository", "status")
+	if err != nil || !strings.Contains(output, "file-access-key") || !strings.Contains(output, "file-secret-key") {
+		t.Fatalf("AWS shared credentials were not resolved for Kopia: %q, %v", output, err)
+	}
+}
+
 func TestEnvironmentOverridesIsolateKopiaAndKeepAWSChain(t *testing.T) {
 	env := isolatedEnvironment(
 		[]string{"KOPIA_PASSWORD=old", "KOPIA_CONFIG_PATH=other", "AWS_PROFILE=local"},
