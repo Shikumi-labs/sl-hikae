@@ -26,4 +26,4 @@
 ## 6. Restore and release
 - [x] 6.1 `restore`, new-machine recovery, restore with plain kopia
 - [x] 6.2 Release binaries, sidecar image, compose example
-- [ ] 6.3 Update the README to match the built behaviour
+- [x] 6.3 Update the README to match the built behaviour
