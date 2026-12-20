@@ -18,12 +18,12 @@
 - [ ] 4.4 Docker volumes and SQLite exclusion
 
 ## 5. Proof
-- [ ] 5.1 Restore tests from an empty cache for files and SQLite, with query checks; test that a removed object fails
-- [ ] 5.2 Postgres restore into the scratch server, with the same-server refusal
-- [ ] 5.3 Restore records, health states, `status` with JSON and history
-- [ ] 5.4 `run`, `daemon`, locking, webhook and ping
+- [x] 5.1 Restore tests from an empty cache for files and SQLite, with query checks; test that a removed object fails
+- [x] 5.2 Postgres restore into the scratch server, with the same-server refusal
+- [x] 5.3 Restore records, health states, `status` with JSON and history
+- [x] 5.4 `run`, `daemon`, locking, webhook and ping
 
 ## 6. Restore and release
-- [ ] 6.1 `restore`, new-machine recovery, restore with plain kopia
-- [ ] 6.2 Release binaries, sidecar image, compose example
-- [ ] 6.3 Update the README to match the built behaviour
+- [x] 6.1 `restore`, new-machine recovery, restore with plain kopia
+- [x] 6.2 Release binaries, sidecar image, compose example
+- [x] 6.3 Update the README to match the built behaviour

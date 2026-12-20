@@ -85,6 +85,34 @@ func TestVolumeExcludesSQLiteDatabaseAndWalFiles(t *testing.T) {
 	}
 }
 
+func TestExcludeRemovalClearsPreviouslyConfiguredPolicy(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "source")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "data"), []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	argsPath := filepath.Join(dir, "args")
+	runner := &kopia.Runner{Binary: writeScript(t, dir, "kopia", "printf '%s\\n' \"$@\" >> "+argsPath)}
+	source := config.Source{Name: "source", Type: "directory", Path: root, Exclude: []string{"*.tmp"}}
+	if err := captureFile(context.Background(), source, runner); err != nil {
+		t.Fatal(err)
+	}
+	source.Exclude = nil
+	if err := captureFile(context.Background(), source, runner); err != nil {
+		t.Fatal(err)
+	}
+	args, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(args), "--clear-ignore") != 2 || strings.Count(string(args), "--add-ignore=*.tmp") != 1 {
+		t.Fatalf("updated policy did not remove the old exclude: %s", args)
+	}
+}
+
 func TestRealKopiaVolumeExclusionIsAnchoredToVolumeRoot(t *testing.T) {
 	dir := t.TempDir()
 	volume := filepath.Join(dir, "volume")

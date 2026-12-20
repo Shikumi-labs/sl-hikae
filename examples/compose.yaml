@@ -1,0 +1,92 @@
+services:
+  s3:
+    image: localstack/localstack:4.8.1
+    environment:
+      SERVICES: s3
+      DEFAULT_REGION: us-east-1
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:4566/_localstack/health >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  s3-init:
+    image: localstack/localstack:4.8.1
+    depends_on:
+      s3:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-ec"]
+    command: ["awslocal --endpoint-url=http://s3:4566 s3 mb s3://hikae-backups || awslocal --endpoint-url=http://s3:4566 s3api head-bucket --bucket hikae-backups"]
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: local-source-only
+      POSTGRES_DB: app
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  postgres-restore:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: restore
+      POSTGRES_PASSWORD: local-scratch-only
+      POSTGRES_DB: postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U restore -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  sqlite-init:
+    image: alpine:3.22
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ["apk add --no-cache sqlite; mkdir -p /mnt/app; if [ ! -f /mnt/app/tasks.sqlite ]; then sqlite3 /mnt/app/tasks.sqlite 'CREATE TABLE tasks (id INTEGER PRIMARY KEY, label TEXT); INSERT INTO tasks VALUES (1, \"sqlite compose smoke test\");'; fi"]
+    volumes:
+      - app-data:/mnt/app
+
+  hikae:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    depends_on:
+      s3-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      postgres-restore:
+        condition: service_healthy
+      sqlite-init:
+        condition: service_completed_successfully
+    command: ["daemon", "--config", "/etc/hikae/config.yaml", "--state-dir", "/var/lib/hikae"]
+    environment:
+      AWS_ACCESS_KEY_ID: local-hikae
+      AWS_SECRET_ACCESS_KEY: local-hikae-test-only
+      AWS_REGION: us-east-1
+      HIKAE_REQUIRED_UID: "70"
+    volumes:
+      - ./config.yaml:/etc/hikae/config.yaml:ro
+      - app-data:/mnt/app:ro
+      - hikae-state:/var/lib/hikae
+    secrets:
+      - repository_password
+      - postgres_source_url
+      - postgres_scratch_url
+
+volumes:
+  app-data:
+  hikae-state:
+
+secrets:
+  repository_password:
+    file: ${HIKAE_REPOSITORY_PASSWORD_FILE:?set HIKAE_REPOSITORY_PASSWORD_FILE}
+  postgres_source_url:
+    file: ${HIKAE_POSTGRES_SOURCE_URL_FILE:?set HIKAE_POSTGRES_SOURCE_URL_FILE}
+  postgres_scratch_url:
+    file: ${HIKAE_POSTGRES_SCRATCH_URL_FILE:?set HIKAE_POSTGRES_SCRATCH_URL_FILE}

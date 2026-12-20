@@ -1,0 +1,26 @@
+repository:
+  s3:
+    bucket: hikae-backups
+    region: us-east-1
+    prefix: demo/
+    endpoint: http://s3:4566
+  password_file: /run/hikae-secrets/repository_password
+sources:
+  - name: sqlite-app
+    type: sqlite
+    path: /mnt/app/tasks.sqlite
+  - name: app-volume
+    type: volume
+    path: /mnt/app
+  - name: postgres-app
+    type: postgres
+    url_file: /run/hikae-secrets/postgres_source_url
+    verify:
+      scratch_url_file: /run/hikae-secrets/postgres_scratch_url
+      queries:
+        - name: tasks-row-count
+          sql: SELECT id FROM tasks
+          min_rows: 1
+schedule:
+  backup: daily
+  verify: monthly

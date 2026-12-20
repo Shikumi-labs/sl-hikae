@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -19,6 +20,76 @@ type Config struct {
 	Schedule   Schedule   `yaml:"schedule"`
 	Retention  Retention  `yaml:"retention"`
 	Notify     Notify     `yaml:"notify"`
+}
+
+// ValidateScratchServers is the configuration check: every scratch setting must
+// resolve and must not target its source server.
+func (cfg Config) ValidateScratchServers() error { return cfg.validateScratchServers(true) }
+
+// RejectSharedScratchServers guards a run. Only a scratch URL that targets its
+// source server stops it: an unavailable URL must not stop backups, and leaves
+// that source unverified.
+func (cfg Config) RejectSharedScratchServers() error { return cfg.validateScratchServers(false) }
+
+// ScratchAvailable reports whether the scratch URL reference resolves to a value.
+func (src Source) ScratchAvailable() bool {
+	if src.Verify == nil {
+		return false
+	}
+	value, err := referencedURL(src.Verify.ScratchURLFile, src.Verify.ScratchURLEnv)
+	return err == nil && value != ""
+}
+
+func (cfg Config) validateScratchServers(strict bool) error {
+	for _, src := range cfg.Sources {
+		if src.Type != "postgres" || src.Verify == nil || (src.Verify.ScratchURLFile == "" && src.Verify.ScratchURLEnv == "") {
+			continue
+		}
+		source, err := referencedURL(src.URLFile, src.URLEnv)
+		if err != nil {
+			if !strict {
+				continue
+			}
+			return fmt.Errorf("Postgres source %q URL is unavailable", src.Name)
+		}
+		scratch, err := referencedURL(src.Verify.ScratchURLFile, src.Verify.ScratchURLEnv)
+		if err != nil {
+			if !strict {
+				continue
+			}
+			return fmt.Errorf("Postgres source %q scratch URL is unavailable", src.Name)
+		}
+		a, errA := url.Parse(source)
+		b, errB := url.Parse(scratch)
+		if errA != nil || errB != nil {
+			if !strict {
+				continue
+			}
+			return fmt.Errorf("Postgres source %q URL is invalid", src.Name)
+		}
+		port := func(u *url.URL) string {
+			if u.Port() == "" {
+				return "5432"
+			}
+			return u.Port()
+		}
+		if strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b) {
+			return fmt.Errorf("Postgres source %q scratch server must differ from the source server", src.Name)
+		}
+	}
+	return nil
+}
+
+func referencedURL(file, env string) (string, error) {
+	if file != "" {
+		data, err := os.ReadFile(file)
+		return strings.TrimSpace(string(data)), err
+	}
+	value, ok := os.LookupEnv(env)
+	if !ok || value == "" {
+		return "", errors.New("URL is unavailable")
+	}
+	return value, nil
 }
 
 type Repository struct {
