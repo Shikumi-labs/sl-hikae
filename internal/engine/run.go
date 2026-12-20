@@ -18,6 +18,7 @@ import (
 	"github.com/Shikumi-labs/sl-hikae/internal/repository"
 	"github.com/Shikumi-labs/sl-hikae/internal/runlock"
 	"github.com/Shikumi-labs/sl-hikae/internal/source"
+	"github.com/Shikumi-labs/sl-hikae/internal/staging"
 	"github.com/Shikumi-labs/sl-hikae/internal/verification"
 )
 
@@ -36,7 +37,7 @@ func cleanInterruptedRestores(stateDir string) error {
 	for _, entry := range entries {
 		name := entry.Name()
 		if strings.HasPrefix(name, "hikae-restore-") || strings.HasPrefix(name, "hikae-empty-cache-") || strings.HasPrefix(name, "verify-postgres-") || strings.HasPrefix(name, "verify-cache-") {
-			if err := os.RemoveAll(filepath.Join(stateDir, name)); err != nil {
+			if err := staging.RemoveAll(filepath.Join(stateDir, name)); err != nil {
 				return errors.New("cannot remove interrupted restore data")
 			}
 		}
@@ -45,7 +46,7 @@ func cleanInterruptedRestores(stateDir string) error {
 }
 
 func Run(ctx context.Context, cfg config.Config, stateDir string, stdout, stderr io.Writer) (result Result, runErr error) {
-	if err := cfg.ValidateScratchServers(); err != nil {
+	if err := cfg.RejectSharedScratchServers(); err != nil {
 		return Result{}, err
 	}
 	release, err := runlock.Acquire(stateDir)
@@ -53,8 +54,9 @@ func Run(ctx context.Context, cfg config.Config, stateDir string, stdout, stderr
 		return Result{}, err
 	}
 	defer release()
-	if err := cleanInterruptedRestores(stateDir); err != nil {
-		return Result{}, err
+	cleanupErr := cleanInterruptedRestores(stateDir)
+	if cleanupErr != nil {
+		_, _ = fmt.Fprintf(stderr, "hikae: %s\n", cleanupErr)
 	}
 	if err := repository.RequireRecoveryConfirmed(stateDir); err != nil {
 		return Result{}, err
@@ -172,6 +174,7 @@ func Run(ctx context.Context, cfg config.Config, stateDir string, stdout, stderr
 			_, _ = fmt.Fprintln(stderr, "hikae: ping notification failed")
 		}
 	}
+	runErr = cleanupErr
 	if len(results) > 0 {
 		for _, err := range results {
 			if err != nil {
@@ -192,8 +195,9 @@ func Verify(ctx context.Context, cfg config.Config, stateDir string, stdout, std
 		return err
 	}
 	defer release()
-	if err := cleanInterruptedRestores(stateDir); err != nil {
-		return err
+	cleanupErr := cleanInterruptedRestores(stateDir)
+	if cleanupErr != nil {
+		_, _ = fmt.Fprintf(stderr, "hikae: %s\n", cleanupErr)
 	}
 	if err := repository.RequireRecoveryConfirmed(stateDir); err != nil {
 		return err
@@ -254,13 +258,16 @@ func Verify(ctx context.Context, cfg config.Config, stateDir string, stdout, std
 	if anyUnverified {
 		return errors.New("one or more restore tests could not run")
 	}
-	return nil
+	return cleanupErr
 }
 
 func verifySource(ctx context.Context, src config.Source, runner *kopia.Runner, stateDir string) (snapshot string, checks []string, unverified bool, err error) {
 	if src.Type == "postgres" {
 		if src.Verify == nil || (src.Verify.ScratchURLFile == "" && src.Verify.ScratchURLEnv == "") {
 			return "", []string{}, true, errors.New("Postgres restore test is unverified: no scratch server is configured")
+		}
+		if !src.ScratchAvailable() {
+			return "", []string{}, true, errors.New("Postgres restore test is unverified: the scratch server URL is unavailable")
 		}
 		proof, verifyErr := source.VerifyPostgresWithProof(ctx, src, runner, stateDir)
 		return proof.Snapshot, proof.Checks, false, verifyErr

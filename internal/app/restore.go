@@ -15,6 +15,7 @@ import (
 	"github.com/Shikumi-labs/sl-hikae/internal/config"
 	"github.com/Shikumi-labs/sl-hikae/internal/repository"
 	"github.com/Shikumi-labs/sl-hikae/internal/runlock"
+	"github.com/Shikumi-labs/sl-hikae/internal/staging"
 )
 
 type listedSnapshot struct {
@@ -104,7 +105,7 @@ func Restore(ctx context.Context, cfg config.Config, stateDir, sourceName, targe
 	if err != nil {
 		return errors.New("cannot create temporary restore location")
 	}
-	defer func() { _ = os.RemoveAll(stageRoot) }()
+	defer func() { _ = staging.RemoveAll(stageRoot) }()
 	stagePath := filepath.Join(stageRoot, "restored")
 	_, err = runner.Run(ctx, "snapshot", "restore", "--no-overwrite-files", "--no-overwrite-directories", "--no-overwrite-symlinks", candidates[0].ID, stagePath)
 	if err != nil {
@@ -162,7 +163,7 @@ func cleanRestoreStaging(stateDir string) error {
 	}
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), "hikae-restore-") {
-			if err := os.RemoveAll(filepath.Join(stateDir, entry.Name())); err != nil {
+			if err := staging.RemoveAll(filepath.Join(stateDir, entry.Name())); err != nil {
 				return errors.New("cannot remove interrupted restore data")
 			}
 		}
@@ -171,6 +172,11 @@ func cleanRestoreStaging(stateDir string) error {
 }
 
 func installDirectoryContents(source, target string) error {
+	// Entries are moved out of the staged directory, which may be read-only.
+	// The caller has already recorded the mode to give the target.
+	if err := os.Chmod(source, 0o700); err != nil {
+		return err
+	}
 	entries, err := os.ReadDir(source)
 	if err != nil {
 		return err

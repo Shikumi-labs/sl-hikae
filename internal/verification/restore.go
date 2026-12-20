@@ -12,6 +12,7 @@ import (
 	"github.com/Shikumi-labs/sl-hikae/internal/config"
 	"github.com/Shikumi-labs/sl-hikae/internal/kopia"
 	"github.com/Shikumi-labs/sl-hikae/internal/source"
+	"github.com/Shikumi-labs/sl-hikae/internal/staging"
 )
 
 type snapshot struct {
@@ -67,7 +68,7 @@ func RestoreLatest(ctx context.Context, runner *kopia.Runner, src config.Source,
 		return result, errors.New("cannot create temporary restore directory")
 	}
 	defer func() {
-		if removeErr := os.RemoveAll(target); removeErr != nil && err == nil {
+		if removeErr := staging.RemoveAll(target); removeErr != nil && err == nil {
 			err = errors.New("cannot remove temporary restore directory")
 		}
 	}()

@@ -22,24 +22,49 @@ type Config struct {
 	Notify     Notify     `yaml:"notify"`
 }
 
-// ValidateScratchServers rejects a scratch URL that targets a source server.
-// It is called before backup work as well as by the configuration checker.
-func (cfg Config) ValidateScratchServers() error {
+// ValidateScratchServers is the configuration check: every scratch setting must
+// resolve and must not target its source server.
+func (cfg Config) ValidateScratchServers() error { return cfg.validateScratchServers(true) }
+
+// RejectSharedScratchServers guards a run. Only a scratch URL that targets its
+// source server stops it: an unavailable URL must not stop backups, and leaves
+// that source unverified.
+func (cfg Config) RejectSharedScratchServers() error { return cfg.validateScratchServers(false) }
+
+// ScratchAvailable reports whether the scratch URL reference resolves to a value.
+func (src Source) ScratchAvailable() bool {
+	if src.Verify == nil {
+		return false
+	}
+	value, err := referencedURL(src.Verify.ScratchURLFile, src.Verify.ScratchURLEnv)
+	return err == nil && value != ""
+}
+
+func (cfg Config) validateScratchServers(strict bool) error {
 	for _, src := range cfg.Sources {
 		if src.Type != "postgres" || src.Verify == nil || (src.Verify.ScratchURLFile == "" && src.Verify.ScratchURLEnv == "") {
 			continue
 		}
 		source, err := referencedURL(src.URLFile, src.URLEnv)
 		if err != nil {
+			if !strict {
+				continue
+			}
 			return fmt.Errorf("Postgres source %q URL is unavailable", src.Name)
 		}
 		scratch, err := referencedURL(src.Verify.ScratchURLFile, src.Verify.ScratchURLEnv)
 		if err != nil {
+			if !strict {
+				continue
+			}
 			return fmt.Errorf("Postgres source %q scratch URL is unavailable", src.Name)
 		}
 		a, errA := url.Parse(source)
 		b, errB := url.Parse(scratch)
 		if errA != nil || errB != nil {
+			if !strict {
+				continue
+			}
 			return fmt.Errorf("Postgres source %q URL is invalid", src.Name)
 		}
 		port := func(u *url.URL) string {

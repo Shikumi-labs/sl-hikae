@@ -155,6 +155,19 @@ func TestRestoreIntoExistingEmptyDirectoryFromFreshState(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sourcePath, "payload"), []byte("restored from a fresh state"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	readOnly := filepath.Join(sourcePath, "read-only")
+	if err := os.Mkdir(readOnly, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(readOnly, "file"), []byte("content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{readOnly, sourcePath} {
+		if err := os.Chmod(path, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
+	}
 	if _, err := runner.Run(ctx, "snapshot", "create", "--json", "--description=uploads", sourcePath); err != nil {
 		t.Fatal(err)
 	}
@@ -169,5 +182,19 @@ func TestRestoreIntoExistingEmptyDirectoryFromFreshState(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(target, "payload"))
 	if err != nil || string(got) != "restored from a fresh state" {
 		t.Fatalf("restored payload mismatch: %q %v", got, err)
+	}
+	restored := filepath.Join(target, "read-only")
+	t.Cleanup(func() { _ = os.Chmod(restored, 0o700) })
+	if info, err := os.Stat(restored); err != nil || info.Mode().Perm() != 0o500 {
+		t.Fatalf("read-only directory not restored with its mode: %v %v", info, err)
+	}
+	// A target that does not exist yet takes the other install path.
+	created := filepath.Join(t.TempDir(), "new")
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(created, "read-only"), 0o700) })
+	if err := Restore(ctx, cfg, freshState, "uploads", created, "", ""); err != nil {
+		t.Fatalf("restore into a new directory failed: %v", err)
+	}
+	if left, err := filepath.Glob(filepath.Join(freshState, "hikae-restore-*")); err != nil || len(left) != 0 {
+		t.Fatalf("restore staging remains: %v %v", left, err)
 	}
 }

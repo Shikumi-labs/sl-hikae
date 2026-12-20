@@ -293,3 +293,106 @@ func TestWebhookAndPingCallsDoNotExposeSecrets(t *testing.T) {
 		t.Fatalf("unexpected webhook/ping calls: %d %d %s", webhook, pingCount, payload)
 	}
 }
+
+func localRepository(t *testing.T) (dir, stateDir string) {
+	t.Helper()
+	dir = t.TempDir()
+	stateDir = filepath.Join(dir, "state")
+	t.Setenv("HIKAE_LOCAL_PASS", "test-repository-password")
+	runner, err := kopia.NewRunner(filepath.Join(stateDir, "kopia"), "test-repository-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.Run(context.Background(), "repository", "create", "filesystem", "--path="+filepath.Join(dir, "repository")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "recovery-confirmed"), []byte("saved\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir, stateDir
+}
+
+func localConfig(sources ...config.Source) config.Config {
+	return config.Config{
+		Repository: config.Repository{S3: config.S3Config{Bucket: "local-test"}, PasswordEnv: "HIKAE_LOCAL_PASS"},
+		Sources:    sources,
+		Schedule:   config.Schedule{Backup: "daily", Verify: "monthly"},
+	}
+}
+
+func TestRunVerifiesAndCleansUpReadOnlyDirectories(t *testing.T) {
+	dir, stateDir := localRepository(t)
+	data := filepath.Join(dir, "data")
+	readOnly := filepath.Join(data, "read-only")
+	if err := os.MkdirAll(readOnly, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(readOnly, "file"), []byte("content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{readOnly, data} {
+		if err := os.Chmod(path, 0o500); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _ = os.Chmod(data, 0o700); _ = os.Chmod(readOnly, 0o700) })
+	cfg := localConfig(config.Source{Name: "data", Type: "directory", Path: data})
+	for range 2 {
+		if _, err := Run(context.Background(), cfg, stateDir, io.Discard, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if err := Verify(context.Background(), cfg, stateDir, io.Discard, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		left, err := filepath.Glob(filepath.Join(stateDir, "hikae-*"))
+		if err != nil || len(left) != 0 {
+			t.Fatalf("restored plaintext remains: %v %v", left, err)
+		}
+	}
+}
+
+func TestRunBacksUpWhenScratchURLIsUnavailable(t *testing.T) {
+	dir, stateDir := localRepository(t)
+	path := filepath.Join(dir, "file")
+	if err := os.WriteFile(path, []byte("content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HIKAE_LOCAL_SOURCE", "postgres://backup@source-db:5432/app")
+	binDir := filepath.Join(dir, "bin")
+	if err := os.Mkdir(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"pg_dump", "pg_dumpall"} {
+		script := "#!/bin/sh\nfor arg in \"$@\"; do case $arg in --file=*) printf 'dump' > \"${arg#--file=}\";; esac; done\n"
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cfg := localConfig(
+		config.Source{Name: "file", Type: "file", Path: path},
+		config.Source{Name: "app", Type: "postgres", URLEnv: "HIKAE_LOCAL_SOURCE", Verify: &config.Verify{ScratchURLEnv: "HIKAE_LOCAL_UNSET_SCRATCH"}},
+	)
+	if _, err := Run(context.Background(), cfg, stateDir, io.Discard, io.Discard); err == nil {
+		t.Fatal("run passed with an untested source")
+	}
+	state, err := health.Load(filepath.Join(stateDir, "health.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"file", "app"} {
+		if state.Sources[name].LastBackup.IsZero() || state.Sources[name].VerifyErr != "" {
+			t.Fatalf("source %s: %+v", name, state.Sources[name])
+		}
+	}
+	if !state.Sources["app"].LastVerify.IsZero() || state.History[len(state.History)-1].Result != "unverified" {
+		t.Fatalf("source without a scratch URL is not unverified: %+v", state.History)
+	}
+	if err := cfg.ValidateScratchServers(); err == nil {
+		t.Fatal("check accepted an unset scratch variable")
+	}
+	t.Setenv("HIKAE_LOCAL_UNSET_SCRATCH", "postgres://restore@source-db/postgres")
+	if _, err := Run(context.Background(), cfg, stateDir, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "must differ") {
+		t.Fatalf("scratch URL naming the source server was not rejected: %v", err)
+	}
+}
