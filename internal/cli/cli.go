@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Shikumi-labs/sl-hikae/internal/config"
+	"github.com/Shikumi-labs/sl-hikae/internal/engine"
 	"github.com/Shikumi-labs/sl-hikae/internal/health"
 	"github.com/Shikumi-labs/sl-hikae/internal/repository"
 )
@@ -47,13 +50,154 @@ func Run(args []string, stdout, stderr io.Writer, version string) int {
 		return initRepository(args[1:], os.Stdin, stdout, stderr)
 	case "status":
 		return status(args[1:], stdout, stderr)
-	case "run", "daemon", "verify", "restore":
+	case "run":
+		return runCommand(args[1:], stdout, stderr, false)
+	case "daemon":
+		return runCommand(args[1:], stdout, stderr, true)
+	case "verify":
+		return verifyCommand(args[1:], stdout, stderr)
+	case "restore":
 		_, _ = fmt.Fprintf(stderr, "hikae %s: not implemented yet\n", args[0])
 		return 2
 	default:
 		_, _ = fmt.Fprintf(stderr, "hikae: unknown command %q\n\n%s", args[0], usage)
 		return 2
 	}
+}
+
+func verifyCommand(args []string, stdout, stderr io.Writer) int {
+	configPath, stateDir := "hikae.yaml", ""
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--config", "-c":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				_, _ = fmt.Fprintln(stderr, "hikae verify: --config requires a file path")
+				return 2
+			}
+			i++
+			configPath = args[i]
+		case "--state-dir":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				_, _ = fmt.Fprintln(stderr, "hikae verify: --state-dir requires a directory")
+				return 2
+			}
+			i++
+			stateDir = args[i]
+		default:
+			_, _ = fmt.Fprintf(stderr, "hikae verify: unknown flag %q\n", args[i])
+			return 2
+		}
+	}
+	cfg, err := config.LoadFile(configPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "hikae verify: %v\n", err)
+		return 1
+	}
+	if stateDir == "" {
+		configDir, err := os.UserConfigDir()
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "hikae verify: cannot find a private state directory")
+			return 1
+		}
+		stateDir = filepath.Join(configDir, "hikae")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := engine.Verify(ctx, cfg, stateDir, stdout, stderr); err != nil {
+		_, _ = fmt.Fprintf(stderr, "hikae verify: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runCommand(args []string, stdout, stderr io.Writer, daemon bool) int {
+	configPath, stateDir := "hikae.yaml", ""
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--config", "-c":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				_, _ = fmt.Fprintln(stderr, "hikae run: --config requires a file path")
+				return 2
+			}
+			i++
+			configPath = args[i]
+		case "--state-dir":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				_, _ = fmt.Fprintln(stderr, "hikae run: --state-dir requires a directory")
+				return 2
+			}
+			i++
+			stateDir = args[i]
+		default:
+			_, _ = fmt.Fprintf(stderr, "hikae run: unknown flag %q\n", args[i])
+			return 2
+		}
+	}
+	cfg, err := config.LoadFile(configPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "hikae run: %v\n", err)
+		return 1
+	}
+	if stateDir == "" {
+		configDir, err := os.UserConfigDir()
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "hikae run: cannot find a private state directory")
+			return 1
+		}
+		stateDir = filepath.Join(configDir, "hikae")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	doRun := func() error {
+		_, err := engine.Run(ctx, cfg, stateDir, stdout, stderr)
+		return err
+	}
+	if !daemon {
+		if err := doRun(); err != nil {
+			_, _ = fmt.Fprintf(stderr, "hikae run: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	if err := doRun(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "hikae daemon: %v\n", err)
+	}
+	ticker := time.NewTicker(scheduleDuration(cfg.Schedule.Backup))
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-ticker.C:
+			if err := doRun(); err != nil {
+				_, _ = fmt.Fprintf(stderr, "hikae daemon: %v\n", err)
+			}
+		}
+	}
+}
+
+func scheduleDuration(value string) time.Duration {
+	switch value {
+	case "daily":
+		return 24 * time.Hour
+	case "weekly":
+		return 7 * 24 * time.Hour
+	case "monthly":
+		return 30 * 24 * time.Hour
+	}
+	if strings.HasSuffix(value, "d") {
+		d, _ := time.ParseDuration(strings.TrimSuffix(value, "d") + "h")
+		return d * 24
+	}
+	if strings.HasSuffix(value, "w") {
+		d, _ := time.ParseDuration(strings.TrimSuffix(value, "w") + "h")
+		return d * 7 * 24
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil || d <= 0 {
+		return time.Minute
+	}
+	return d
 }
 
 func status(args []string, stdout, stderr io.Writer) int {

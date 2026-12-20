@@ -66,10 +66,15 @@ func TestVerifyPostgresUsesDisposableDBAndNeverLoadsGlobals(t *testing.T) {
 		ScratchURLFile: scratchURL,
 		Queries:        []config.Query{{Name: "tasks", SQL: "select 1", MinRows: 1}},
 	}}
-	for run := 0; run < 2; run++ {
-		if err := VerifyPostgres(context.Background(), src, runner, dir); err != nil {
-			t.Fatalf("verify run %d failed: %v", run+1, err)
-		}
+	proof, err := VerifyPostgresWithProof(context.Background(), src, runner, dir)
+	if err != nil {
+		t.Fatalf("verify run failed: %v", err)
+	}
+	if proof.Snapshot == "" || strings.Join(proof.Checks, ",") != "restore-from-empty-cache,pg-restore,query:tasks" {
+		t.Fatalf("incomplete Postgres restore proof: %+v", proof)
+	}
+	if err := VerifyPostgres(context.Background(), src, runner, dir); err != nil {
+		t.Fatalf("second verify run failed: %v", err)
 	}
 	commands, err := os.ReadFile(logPath)
 	if err != nil {

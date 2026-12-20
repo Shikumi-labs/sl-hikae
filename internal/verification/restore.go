@@ -80,10 +80,12 @@ func RestoreLatest(ctx context.Context, runner *kopia.Runner, src config.Source,
 	runner.CacheDir = cache
 	defer func() { runner.CacheDir = oldCache }()
 	restoreTarget := target
-	if src.Type == "file" {
-		restoreTarget = filepath.Join(target, filepath.Base(src.Path))
-	} else if src.Type == "sqlite" {
-		restoreTarget = filepath.Join(target, src.Name+".sqlite")
+	if src.Type == "file" || src.Type == "sqlite" {
+		name := filepath.Base(src.Path)
+		if src.Type == "sqlite" {
+			name = src.Name + ".sqlite"
+		}
+		restoreTarget = filepath.Join(target, name)
 	}
 	if _, err := runner.Run(ctx, "snapshot", "restore", latest.ID, restoreTarget); err != nil {
 		return result, fmt.Errorf("restore of source %q failed: %w", src.Name, err)

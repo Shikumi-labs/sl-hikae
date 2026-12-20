@@ -140,6 +140,39 @@ func RequireRecoveryConfirmed(stateDir string) error {
 	return nil
 }
 
+// OpenRunner opens the configured remote repository using only local secrets.
+func OpenRunner(ctx context.Context, cfg config.Config, stateDir string) (*kopia.Runner, error) {
+	if err := ensurePrivateDir(stateDir); err != nil {
+		return nil, err
+	}
+	password, err := getPassword(cfg.Repository, stateDir)
+	if err != nil {
+		return nil, err
+	}
+	runner, err := kopia.NewRunner(filepath.Join(stateDir, "kopia"), password)
+	if err != nil {
+		return nil, err
+	}
+	if fileExists(runner.ConfigFile) {
+		if _, err := runner.Run(ctx, "repository", "status"); err != nil {
+			return nil, err
+		}
+		return runner, nil
+	}
+	args, err := createArgs(cfg.Repository)
+	if err != nil {
+		return nil, err
+	}
+	args[1] = "connect"
+	if _, err := runner.Run(ctx, args...); err != nil {
+		return nil, err
+	}
+	if err := stripStorageCredentials(runner.ConfigFile); err != nil {
+		return nil, err
+	}
+	return runner, nil
+}
+
 func getPassword(repo config.Repository, stateDir string) (string, error) {
 	if repo.PasswordFile != "" {
 		data, err := os.ReadFile(repo.PasswordFile)

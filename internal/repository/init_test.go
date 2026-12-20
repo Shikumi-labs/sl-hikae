@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/Shikumi-labs/sl-hikae/internal/config"
 	"github.com/Shikumi-labs/sl-hikae/internal/kopia"
+	"github.com/Shikumi-labs/sl-hikae/internal/verification"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -301,5 +303,111 @@ func TestKopiaDurationConversion(t *testing.T) {
 	}
 	if _, err := kopiaDuration("bad"); err == nil {
 		t.Fatal("invalid duration was accepted")
+	}
+}
+
+func TestRetentionKeepsLatestSuccessfulSnapshotAfterLongGap(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	if err := os.WriteFile(source, []byte("last known good"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner, err := kopia.NewRunner(filepath.Join(dir, "state"), "test-repository-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.Run(context.Background(), "repository", "create", "filesystem", "--path="+filepath.Join(dir, "repository")); err != nil {
+		t.Fatal(err)
+	}
+	if err := setRetention(context.Background(), runner, config.Retention{Daily: 1, Weekly: 1, Monthly: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.Run(context.Background(), "snapshot", "create", "--json", "--description=source", "--start-time=2020-01-01 00:00:00 UTC", source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.Run(context.Background(), "maintenance", "run", "--full"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := runner.Run(context.Background(), "snapshot", "list", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshots []struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(list), &snapshots); err != nil || len(snapshots) != 1 || snapshots[0].ID == "" {
+		t.Fatalf("retention removed the latest successful snapshot: %v; %s", err, list)
+	}
+}
+
+func TestFreshMachineConnectsWithoutPersistingCredentialsAndMissingPackFailsRestore(t *testing.T) {
+	ctx := context.Background()
+	server, client := startTestS3(t)
+	const bucket = "hikae-fresh-host-test"
+	createTestBucket(t, ctx, client, bucket, false)
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("HIKAE_REPOSITORY_PASSWORD", "test-repository-password")
+	cfg := testConfig(bucket, server.URL)
+	cfg.Repository.PasswordEnv = "HIKAE_REPOSITORY_PASSWORD"
+	oldState := filepath.Join(t.TempDir(), "old-state")
+	if err := Initialize(ctx, cfg, oldState, strings.NewReader("SAVED\n"), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	runner, err := kopia.NewRunner(filepath.Join(oldState, "kopia"), "test-repository-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceDir := filepath.Join(t.TempDir(), "source")
+	if err := os.Mkdir(sourceDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data := make([]byte, 1<<20)
+	if _, err := rand.Read(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceDir, "payload"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.Run(ctx, "snapshot", "create", "--json", "--description=source", sourceDir); err != nil {
+		t.Fatal(err)
+	}
+	objects, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String("hikae/")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packKey string
+	for _, object := range objects.Contents {
+		key := strings.TrimPrefix(aws.ToString(object.Key), "hikae/")
+		if strings.HasPrefix(key, "p") {
+			packKey = aws.ToString(object.Key)
+			break
+		}
+	}
+	if packKey == "" {
+		t.Fatalf("Kopia data pack object not found among %d objects", len(objects.Contents))
+	}
+	if _, err := client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(packKey)}); err != nil {
+		t.Fatal(err)
+	}
+	freshState := filepath.Join(t.TempDir(), "fresh-state")
+	freshRunner, err := OpenRunner(ctx, cfg, freshState)
+	if err != nil {
+		t.Fatalf("fresh machine connection failed: %v", err)
+	}
+	configData, err := os.ReadFile(freshRunner.ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(configData), "accessKeyID") || strings.Contains(string(configData), "secretAccessKey") || strings.Contains(string(configData), "sessionToken") {
+		t.Fatal("fresh-machine repository config persisted storage credentials")
+	}
+	if _, err := freshRunner.Run(ctx, "snapshot", "list", "--json"); err != nil {
+		t.Fatalf("plain Kopia could not list repository snapshots: %v", err)
+	}
+	_, err = verification.RestoreLatest(ctx, freshRunner, config.Source{Name: "source", Type: "directory", Path: sourceDir}, t.TempDir())
+	if err == nil {
+		t.Fatal("restore passed after a Kopia data pack was removed")
 	}
 }

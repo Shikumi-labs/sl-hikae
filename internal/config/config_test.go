@@ -110,6 +110,13 @@ sources:
 	}
 }
 
+func TestObjectLockPeriodMustCoverMaintenanceAndMargin(t *testing.T) {
+	input := "repository:\n  s3:\n    bucket: backups\n  object_lock:\n    mode: governance\n    period: 47h\nsources:\n  - name: source\n    type: file\n    path: /tmp/source\n"
+	if _, err := Parse([]byte(input)); err == nil || !strings.Contains(err.Error(), "must exceed Kopia's 24-hour maintenance interval") {
+		t.Fatalf("short object lock period was accepted or unclear: %v", err)
+	}
+}
+
 func TestRejectsDuplicateYAMLKeys(t *testing.T) {
 	input := `repository:
   s3:

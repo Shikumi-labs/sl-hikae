@@ -73,7 +73,24 @@ func CapturePostgres(ctx context.Context, src config.Source, runner *kopia.Runne
 // VerifyPostgres restores the latest dump into a disposable database on the
 // configured scratch server. Global role dumps are retained in Kopia but never
 // loaded into the scratch server.
-func VerifyPostgres(ctx context.Context, src config.Source, runner *kopia.Runner, stateDir string) (verifyErr error) {
+func VerifyPostgres(ctx context.Context, src config.Source, runner *kopia.Runner, stateDir string) error {
+	_, err := VerifyPostgresWithProof(ctx, src, runner, stateDir)
+	return err
+}
+
+type PostgresProof struct {
+	Snapshot string
+	Checks   []string
+}
+
+// VerifyPostgresWithProof reports only the restore steps that completed.
+func VerifyPostgresWithProof(ctx context.Context, src config.Source, runner *kopia.Runner, stateDir string) (PostgresProof, error) {
+	proof := PostgresProof{Checks: []string{}}
+	err := verifyPostgres(ctx, src, runner, stateDir, &proof)
+	return proof, err
+}
+
+func verifyPostgres(ctx context.Context, src config.Source, runner *kopia.Runner, stateDir string, proof *PostgresProof) (verifyErr error) {
 	if src.Verify == nil {
 		return errors.New("Postgres source has no scratch server configuration")
 	}
@@ -113,6 +130,7 @@ func VerifyPostgres(ctx context.Context, src config.Source, runner *kopia.Runner
 	if snapshotID == "" {
 		return fmt.Errorf("no Postgres snapshot exists for source %q", src.Name)
 	}
+	proof.Snapshot = snapshotID
 	root, err := os.MkdirTemp(stateDir, "verify-postgres-")
 	if err != nil {
 		return errors.New("cannot create private Postgres restore directory")
@@ -137,6 +155,7 @@ func VerifyPostgres(ctx context.Context, src config.Source, runner *kopia.Runner
 	if _, err := runner.Run(ctx, "snapshot", "restore", snapshotID, root); err != nil {
 		return fmt.Errorf("Postgres snapshot restore failed for source %q: %w", src.Name, err)
 	}
+	proof.Checks = append(proof.Checks, "restore-from-empty-cache")
 	dumpPath := filepath.Join(root, src.Name+".dump")
 	if info, err := os.Stat(dumpPath); err != nil || !info.Mode().IsRegular() {
 		return errors.New("restored Postgres snapshot does not contain its database dump")
@@ -160,6 +179,7 @@ func VerifyPostgres(ctx context.Context, src config.Source, runner *kopia.Runner
 	if err := runDatabaseCommand(ctx, "pg_restore", restoreEnv, "--no-password", "--exit-on-error", "--no-owner", "--no-privileges", "--dbname="+database, dumpPath); err != nil {
 		return errors.New("Postgres restore failed on scratch server")
 	}
+	proof.Checks = append(proof.Checks, "pg-restore")
 	for _, query := range src.Verify.Queries {
 		output, err := runDatabaseOutputCommand(ctx, "psql", restoreEnv, "--no-password", "--tuples-only", "--no-align", "--command="+query.SQL)
 		if err != nil {
@@ -174,6 +194,7 @@ func VerifyPostgres(ctx context.Context, src config.Source, runner *kopia.Runner
 		if rows < query.MinRows {
 			return fmt.Errorf("Postgres verification query %q returned %d rows; requires %d", query.Name, rows, query.MinRows)
 		}
+		proof.Checks = append(proof.Checks, "query:"+query.Name)
 	}
 	return nil
 }
