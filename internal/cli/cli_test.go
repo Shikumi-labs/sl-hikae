@@ -68,6 +68,20 @@ func TestCheckValidatesWithoutChangingConfiguration(t *testing.T) {
 	}
 }
 
+func TestCheckRejectsScratchPostgresSameServer(t *testing.T) {
+	t.Setenv("HIKAE_TEST_SOURCE_DB", "postgres://source:secret@db.internal/app")
+	t.Setenv("HIKAE_TEST_SCRATCH_DB", "postgres://scratch:secret@db.internal:5432/postgres")
+	path := filepath.Join(t.TempDir(), "hikae.yaml")
+	input := "repository:\n  s3:\n    bucket: app-backups\nsources:\n  - name: app\n    type: postgres\n    url_env: HIKAE_TEST_SOURCE_DB\n    verify:\n      scratch_url_env: HIKAE_TEST_SCRATCH_DB\n"
+	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"check", "--config", path}, &stdout, &stderr, "test"); code == 0 || !strings.Contains(stderr.String(), "scratch server must differ") {
+		t.Fatalf("same-server scratch configuration was accepted: code=%d stderr=%q", code, stderr.String())
+	}
+}
+
 func TestCheckUnknownKeyNamesLineAndDoesNotPrintValue(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hikae.yaml")

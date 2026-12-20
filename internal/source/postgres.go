@@ -1,14 +1,20 @@
 package source
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Shikumi-labs/sl-hikae/internal/config"
 	"github.com/Shikumi-labs/sl-hikae/internal/kopia"
@@ -62,6 +68,166 @@ func CapturePostgres(ctx context.Context, src config.Source, runner *kopia.Runne
 		return fmt.Errorf("Postgres snapshot failed for source %q: %w", src.Name, err)
 	}
 	return nil
+}
+
+// VerifyPostgres restores the latest dump into a disposable database on the
+// configured scratch server. Global role dumps are retained in Kopia but never
+// loaded into the scratch server.
+func VerifyPostgres(ctx context.Context, src config.Source, runner *kopia.Runner, stateDir string) (verifyErr error) {
+	if src.Verify == nil {
+		return errors.New("Postgres source has no scratch server configuration")
+	}
+	sourceURLValue, err := sourceURL(src.URLFile, src.URLEnv)
+	if err != nil {
+		return err
+	}
+	scratchURL, err := sourceURL(src.Verify.ScratchURLFile, src.Verify.ScratchURLEnv)
+	if err != nil {
+		return errors.New("scratch Postgres URL is unavailable")
+	}
+	if samePostgresServer(sourceURLValue, scratchURL) {
+		return errors.New("scratch Postgres server must differ from the source server")
+	}
+	scratchEnv, err := postgresEnvironment(scratchURL)
+	if err != nil {
+		return errors.New("scratch Postgres URL is invalid")
+	}
+	list, err := runner.Run(ctx, "snapshot", "list", "--json")
+	if err != nil {
+		return fmt.Errorf("cannot list Postgres snapshots: %w", err)
+	}
+	var snapshots []struct {
+		ID          string `json:"id"`
+		Description string `json:"description"`
+		StartTime   string `json:"startTime"`
+	}
+	if err := json.Unmarshal([]byte(list), &snapshots); err != nil {
+		return errors.New("Kopia returned invalid Postgres snapshot metadata")
+	}
+	var snapshotID, startTime string
+	for _, snapshot := range snapshots {
+		if snapshot.Description == src.Name && snapshot.StartTime > startTime {
+			snapshotID, startTime = snapshot.ID, snapshot.StartTime
+		}
+	}
+	if snapshotID == "" {
+		return fmt.Errorf("no Postgres snapshot exists for source %q", src.Name)
+	}
+	root, err := os.MkdirTemp(stateDir, "verify-postgres-")
+	if err != nil {
+		return errors.New("cannot create private Postgres restore directory")
+	}
+	if err := os.Chmod(root, 0o700); err != nil {
+		_ = os.RemoveAll(root)
+		return errors.New("cannot secure Postgres restore directory")
+	}
+	defer func() {
+		if err := os.RemoveAll(root); err != nil && verifyErr == nil {
+			verifyErr = errors.New("cannot remove temporary Postgres restore directory")
+		}
+	}()
+	cache, err := os.MkdirTemp(stateDir, "verify-cache-")
+	if err != nil {
+		return errors.New("cannot create empty Kopia cache")
+	}
+	defer func() { _ = os.RemoveAll(cache) }()
+	oldCache := runner.CacheDir
+	runner.CacheDir = cache
+	defer func() { runner.CacheDir = oldCache }()
+	if _, err := runner.Run(ctx, "snapshot", "restore", snapshotID, root); err != nil {
+		return fmt.Errorf("Postgres snapshot restore failed for source %q: %w", src.Name, err)
+	}
+	dumpPath := filepath.Join(root, src.Name+".dump")
+	if info, err := os.Stat(dumpPath); err != nil || !info.Mode().IsRegular() {
+		return errors.New("restored Postgres snapshot does not contain its database dump")
+	}
+	var random [8]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return errors.New("cannot name temporary Postgres database")
+	}
+	database := "hikae_verify_" + hex.EncodeToString(random[:])
+	if err := runDatabaseCommand(ctx, "createdb", scratchEnv, "--no-password", database); err != nil {
+		return errors.New("cannot create temporary Postgres database on scratch server")
+	}
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := runDatabaseCommand(cleanupCtx, "dropdb", scratchEnv, "--no-password", "--if-exists", database); err != nil && verifyErr == nil {
+			verifyErr = errors.New("cannot remove temporary Postgres database")
+		}
+	}()
+	restoreEnv := replacePGDatabase(scratchEnv, database)
+	if err := runDatabaseCommand(ctx, "pg_restore", restoreEnv, "--no-password", "--exit-on-error", "--no-owner", "--no-privileges", "--dbname="+database, dumpPath); err != nil {
+		return errors.New("Postgres restore failed on scratch server")
+	}
+	for _, query := range src.Verify.Queries {
+		output, err := runDatabaseOutputCommand(ctx, "psql", restoreEnv, "--no-password", "--tuples-only", "--no-align", "--command="+query.SQL)
+		if err != nil {
+			return fmt.Errorf("Postgres verification query %q failed", query.Name)
+		}
+		rows := 0
+		for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+			if strings.TrimSpace(line) != "" {
+				rows++
+			}
+		}
+		if rows < query.MinRows {
+			return fmt.Errorf("Postgres verification query %q returned %d rows; requires %d", query.Name, rows, query.MinRows)
+		}
+	}
+	return nil
+}
+
+// LatestPostgresSnapshot returns the latest snapshot identifier for a source.
+func LatestPostgresSnapshot(ctx context.Context, runner *kopia.Runner, name string) (string, error) {
+	output, err := runner.Run(ctx, "snapshot", "list", "--json")
+	if err != nil {
+		return "", err
+	}
+	var snapshots []struct {
+		ID          string `json:"id"`
+		Description string `json:"description"`
+		StartTime   string `json:"startTime"`
+	}
+	if err := json.Unmarshal([]byte(output), &snapshots); err != nil {
+		return "", errors.New("Kopia returned invalid Postgres snapshot metadata")
+	}
+	var id, start string
+	for _, item := range snapshots {
+		if item.Description == name && item.StartTime > start {
+			id, start = item.ID, item.StartTime
+		}
+	}
+	if id == "" {
+		return "", errors.New("Postgres snapshot was not found")
+	}
+	return id, nil
+}
+
+func samePostgresServer(source, scratch string) bool {
+	a, errA := url.Parse(source)
+	b, errB := url.Parse(scratch)
+	if errA != nil || errB != nil {
+		return true
+	}
+	port := func(value string) string {
+		if value == "" {
+			return "5432"
+		}
+		return value
+	}
+	return strings.EqualFold(a.Hostname(), b.Hostname()) && port(a.Port()) == port(b.Port())
+}
+
+func replacePGDatabase(environment []string, database string) []string {
+	result := make([]string, 0, len(environment)+1)
+	for _, entry := range environment {
+		if strings.HasPrefix(entry, "PGDATABASE=") {
+			continue
+		}
+		result = append(result, entry)
+	}
+	return append(result, "PGDATABASE="+database)
 }
 
 func sourceURL(file, env string) (string, error) {
@@ -137,6 +303,22 @@ func runDatabaseCommand(ctx context.Context, executable string, env []string, ar
 		return errors.New("Postgres client command failed")
 	}
 	return nil
+}
+
+func runDatabaseOutputCommand(ctx context.Context, executable string, env []string, args ...string) (string, error) {
+	path, err := exec.LookPath(executable)
+	if err != nil {
+		return "", errors.New("Postgres client tools are not installed")
+	}
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = mergeEnvironment(os.Environ(), env)
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = io.Discard
+	if err := cmd.Run(); err != nil {
+		return "", errors.New("Postgres client command failed")
+	}
+	return output.String(), nil
 }
 
 func mergeEnvironment(base, extra []string) []string {

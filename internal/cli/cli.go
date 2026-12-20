@@ -129,6 +129,10 @@ func check(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "hikae check: %v\n", err)
 		return 1
 	}
+	if err := cfg.ValidateScratchServers(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "hikae check: %v\n", err)
+		return 1
+	}
 	_, _ = fmt.Fprintf(stdout, "configuration valid: %d source(s)\n", len(cfg.Sources))
 	return 0
 }
