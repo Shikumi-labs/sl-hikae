@@ -3,11 +3,13 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -33,6 +35,10 @@ Commands:
 
 // Run dispatches the command line and returns a process exit code.
 func Run(args []string, stdout, stderr io.Writer, version string) int {
+	if err := checkRuntimeUID(os.Getenv("HIKAE_REQUIRED_UID"), os.Geteuid()); err != nil {
+		_, _ = fmt.Fprintf(stderr, "hikae: %v\n", err)
+		return 1
+	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 		_, _ = io.WriteString(stdout, usage)
 		return 0
@@ -62,6 +68,20 @@ func Run(args []string, stdout, stderr io.Writer, version string) int {
 		_, _ = fmt.Fprintf(stderr, "hikae: unknown command %q\n\n%s", args[0], usage)
 		return 2
 	}
+}
+
+func checkRuntimeUID(required string, effectiveUID int) error {
+	if required == "" {
+		return nil
+	}
+	want, err := strconv.Atoi(required)
+	if err != nil || want < 0 {
+		return errors.New("HIKAE_REQUIRED_UID is invalid")
+	}
+	if effectiveUID != want {
+		return fmt.Errorf("run this command as UID %d", want)
+	}
+	return nil
 }
 
 func verifyCommand(args []string, stdout, stderr io.Writer) int {

@@ -8,6 +8,18 @@ import (
 	"testing"
 )
 
+func TestCheckRuntimeUID(t *testing.T) {
+	if err := checkRuntimeUID("70", 0); err == nil {
+		t.Fatal("root command was accepted despite the required service UID")
+	}
+	if err := checkRuntimeUID("70", 70); err != nil {
+		t.Fatalf("required service UID was refused: %v", err)
+	}
+	if err := checkRuntimeUID("not-a-uid", 70); err == nil {
+		t.Fatal("invalid required UID was accepted")
+	}
+}
+
 func TestHelp(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := Run([]string{"--help"}, &stdout, &stderr, "test"); code != 0 {
