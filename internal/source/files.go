@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/Shikumi-labs/sl-hikae/internal/config"
@@ -21,6 +22,9 @@ func CaptureFiles(ctx context.Context, sources []config.Source, runner *kopia.Ru
 		if src.Type != "file" && src.Type != "directory" && src.Type != "volume" {
 			continue
 		}
+		if src.Type == "volume" {
+			src.Exclude = volumeExcludes(src, sources)
+		}
 		err := captureFile(ctx, src, runner)
 		results[src.Name] = err
 		if err != nil {
@@ -30,6 +34,25 @@ func CaptureFiles(ctx context.Context, sources []config.Source, runner *kopia.Ru
 		}
 	}
 	return results
+}
+
+// volumeExcludes returns root-anchored Kopia patterns for SQLite databases
+// represented by their own source, including SQLite's adjacent WAL files.
+func volumeExcludes(volume config.Source, sources []config.Source) []string {
+	patterns := append([]string(nil), volume.Exclude...)
+	root := filepath.Clean(volume.Path)
+	for _, source := range sources {
+		if source.Type != "sqlite" {
+			continue
+		}
+		rel, err := filepath.Rel(root, filepath.Clean(source.Path))
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			continue
+		}
+		anchored := "/" + filepath.ToSlash(rel)
+		patterns = append(patterns, anchored, anchored+"-wal", anchored+"-shm")
+	}
+	return patterns
 }
 
 func captureFile(ctx context.Context, src config.Source, runner *kopia.Runner) (captureErr error) {
