@@ -100,3 +100,23 @@ func TestCheckUnknownKeyNamesLineAndDoesNotPrintValue(t *testing.T) {
 		t.Fatalf("check output exposed a configuration value: %q", stderr.String())
 	}
 }
+
+func TestStatusJSONAndHistoryBeforeFirstRun(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "hikae.yaml")
+	input := "repository:\n  s3:\n    bucket: app-backups\nsources:\n  - name: uploads\n    type: directory\n    path: /srv/uploads\n"
+	if err := os.WriteFile(configPath, []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"status", "--json", "--config", configPath, "--state-dir", filepath.Join(dir, "state")}, &stdout, &stderr, "test"); code != 1 {
+		t.Fatalf("unverified status exit code = %d, stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"status": "unverified"`) || !strings.Contains(stdout.String(), `"name": "uploads"`) {
+		t.Fatalf("status JSON is missing source health: %s", stdout.String())
+	}
+	stdout.Reset()
+	if code := Run([]string{"status", "--history", "--config", configPath, "--state-dir", filepath.Join(dir, "state")}, &stdout, &stderr, "test"); code != 0 || stdout.String() != "[]\n" {
+		t.Fatalf("empty history result = %d %q %q", code, stdout.String(), stderr.String())
+	}
+}

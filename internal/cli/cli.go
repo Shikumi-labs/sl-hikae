@@ -2,13 +2,16 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Shikumi-labs/sl-hikae/internal/config"
+	"github.com/Shikumi-labs/sl-hikae/internal/health"
 	"github.com/Shikumi-labs/sl-hikae/internal/repository"
 )
 
@@ -42,13 +45,95 @@ func Run(args []string, stdout, stderr io.Writer, version string) int {
 		return check(args[1:], stdout, stderr)
 	case "init":
 		return initRepository(args[1:], os.Stdin, stdout, stderr)
-	case "run", "daemon", "status", "verify", "restore":
+	case "status":
+		return status(args[1:], stdout, stderr)
+	case "run", "daemon", "verify", "restore":
 		_, _ = fmt.Fprintf(stderr, "hikae %s: not implemented yet\n", args[0])
 		return 2
 	default:
 		_, _ = fmt.Fprintf(stderr, "hikae: unknown command %q\n\n%s", args[0], usage)
 		return 2
 	}
+}
+
+func status(args []string, stdout, stderr io.Writer) int {
+	configPath := "hikae.yaml"
+	stateDir := ""
+	jsonOutput, history := false, false
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--json":
+			jsonOutput = true
+		case args[i] == "--history":
+			history = true
+		case args[i] == "--config" || args[i] == "-c":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				_, _ = fmt.Fprintln(stderr, "hikae status: --config requires a file path")
+				return 2
+			}
+			i++
+			configPath = args[i]
+		case args[i] == "--state-dir":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				_, _ = fmt.Fprintln(stderr, "hikae status: --state-dir requires a directory")
+				return 2
+			}
+			i++
+			stateDir = args[i]
+		default:
+			_, _ = fmt.Fprintf(stderr, "hikae status: unknown flag %q\n", args[i])
+			return 2
+		}
+	}
+	cfg, err := config.LoadFile(configPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "hikae status: %v\n", err)
+		return 1
+	}
+	if stateDir == "" {
+		configDir, err := os.UserConfigDir()
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "hikae status: cannot find a private state directory")
+			return 1
+		}
+		stateDir = filepath.Join(configDir, "hikae")
+	}
+	state, err := health.Load(filepath.Join(stateDir, "health.json"))
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "hikae status: %v\n", err)
+		return 1
+	}
+	if history {
+		encoder := json.NewEncoder(stdout)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(state.History); err != nil {
+			_, _ = fmt.Fprintln(stderr, "hikae status: cannot encode history")
+			return 1
+		}
+		return 0
+	}
+	report := health.Evaluate(cfg, state, time.Now())
+	if jsonOutput {
+		encoder := json.NewEncoder(stdout)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(report); err != nil {
+			_, _ = fmt.Fprintln(stderr, "hikae status: cannot encode status")
+			return 1
+		}
+	} else {
+		_, _ = fmt.Fprintf(stdout, "overall: %s\n", report.Status)
+		for _, source := range report.Sources {
+			if source.Reason == "" {
+				_, _ = fmt.Fprintf(stdout, "%s: %s\n", source.Name, source.Status)
+			} else {
+				_, _ = fmt.Fprintf(stdout, "%s: %s (%s)\n", source.Name, source.Status, source.Reason)
+			}
+		}
+	}
+	if report.Status != "healthy" {
+		return 1
+	}
+	return 0
 }
 
 func initRepository(args []string, stdin io.Reader, stdout, stderr io.Writer) int {

@@ -20,7 +20,7 @@
 ## 5. Proof
 - [ ] 5.1 Restore tests from an empty cache for files and SQLite, with query checks; test that a removed object fails
 - [x] 5.2 Postgres restore into the scratch server, with the same-server refusal
-- [ ] 5.3 Restore records, health states, `status` with JSON and history
+- [x] 5.3 Restore records, health states, `status` with JSON and history
 - [ ] 5.4 `run`, `daemon`, locking, webhook and ping
 
 ## 6. Restore and release
