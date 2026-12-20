@@ -138,3 +138,36 @@ func integrityCheck(ctx context.Context, path string) error {
 	}
 	return nil
 }
+
+// CheckSQLiteIntegrity runs the same integrity check used before backup on a restored copy.
+func CheckSQLiteIntegrity(ctx context.Context, path string) error {
+	return integrityCheck(ctx, path)
+}
+
+// CheckSQLiteQueries runs configured minimum-row checks on a restored copy.
+func CheckSQLiteQueries(ctx context.Context, path string, queries []config.Query) error {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return errors.New("cannot open restored SQLite copy")
+	}
+	defer db.Close()
+	for _, query := range queries {
+		rows, err := db.QueryContext(ctx, query.SQL)
+		if err != nil {
+			return fmt.Errorf("SQLite verification query %q failed", query.Name)
+		}
+		count := 0
+		for rows.Next() {
+			count++
+		}
+		rowsErr := rows.Err()
+		closeErr := rows.Close()
+		if rowsErr != nil || closeErr != nil {
+			return fmt.Errorf("SQLite verification query %q failed", query.Name)
+		}
+		if count < query.MinRows {
+			return fmt.Errorf("SQLite verification query %q returned %d rows; requires %d", query.Name, count, query.MinRows)
+		}
+	}
+	return nil
+}
